@@ -36,7 +36,6 @@ def _summary_table(response: ImpactAnalysisResponse) -> str:
         [
             "| Metric | Value |",
             "| --- | --- |",
-            f"| Overall confidence | {response.confidence}% |",
             f"| Regression risk | `{response.risk}` |",
             f"| Direct tests | {len(response.directly_impacted_tests)} |",
             f"| Indirect tests | {len(response.indirectly_impacted_tests)} |",
