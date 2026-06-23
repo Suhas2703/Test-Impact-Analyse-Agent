@@ -51,7 +51,7 @@ def _tests_table(tests: list[ImpactedTest]) -> str:
         return "_None found._"
 
     rows = [
-        "| Test | Framework | Suite | Bucket | Confidence | Risk | Reason |",
+        "| Test | Framework | Suite | Bucket | Confidence(Without Executing Regression) | Risk | Reason |",
         "| --- | --- | --- | --- | ---: | --- | --- |",
     ]
     for item in tests:
