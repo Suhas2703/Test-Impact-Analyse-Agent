@@ -1,0 +1,2 @@
+"""Open Impact Agent package."""
+
