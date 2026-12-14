@@ -18,8 +18,12 @@ Initial test framework support:
 - JUnit
 - Playwright
 - Cypress
-- Jest
+- Jest / Vitest / Mocha
 - PyTest
+- Robot Framework
+- Karate
+- Cucumber
+- Appium (detected inside any of the above)
 
 ## Agents
 

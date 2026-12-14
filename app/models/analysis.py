@@ -10,11 +10,18 @@ from app.models.common import (
     TestCase,
 )
 
+LOCAL_CHECKOUT_HELP = (
+    "Local checkout used to discover tests and build the dependency graph. "
+    "Required for remote providers (github, gitlab, bitbucket); defaults to "
+    "repository_url for the local provider."
+)
+
 
 class AnalyzePrRequest(BaseModel):
     repository_url: str
     pr_number: int
     provider: str = "github"
+    repository_path: str | None = Field(default=None, description=LOCAL_CHECKOUT_HELP)
     base_branch: str | None = None
     head_branch: str | None = None
 
@@ -23,6 +30,7 @@ class AnalyzeCommitRequest(BaseModel):
     repository_url: str
     commit_sha: str
     provider: str = "local"
+    repository_path: str | None = Field(default=None, description=LOCAL_CHECKOUT_HELP)
 
 
 class RepositoryScanRequest(BaseModel):

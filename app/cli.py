@@ -29,14 +29,28 @@ def _print_response(response, output_format: str) -> None:
 def analyze_pr(
     repository_url: Annotated[str, typer.Option(help="Repository URL or local path.")],
     pr_number: Annotated[int, typer.Option(help="Pull request number.")],
+    base_branch: Annotated[
+        str | None,
+        typer.Option(help="Base branch for local PR analysis (default: $GITHUB_BASE_REF/main)."),
+    ] = None,
     provider: Annotated[str, typer.Option(help="SCM provider name.")] = "local",
+    repository_path: Annotated[
+        str | None,
+        typer.Option(help="Local checkout to scan for tests (required for remote providers)."),
+    ] = None,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: json or markdown."),
     ] = "json",
 ) -> None:
     response = ImpactService().analyze_pr(
-        AnalyzePrRequest(repository_url=repository_url, pr_number=pr_number, provider=provider)
+        AnalyzePrRequest(
+            repository_url=repository_url,
+            pr_number=pr_number,
+            provider=provider,
+            repository_path=repository_path,
+            base_branch=base_branch,
+        )
     )
     _print_response(response, output_format)
 
@@ -46,6 +60,10 @@ def analyze_commit(
     repository_url: Annotated[str, typer.Option(help="Repository URL or local path.")],
     commit_sha: Annotated[str, typer.Option(help="Commit SHA to analyze.")] = "HEAD",
     provider: Annotated[str, typer.Option(help="SCM provider name.")] = "local",
+    repository_path: Annotated[
+        str | None,
+        typer.Option(help="Local checkout to scan for tests (required for remote providers)."),
+    ] = None,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: json or markdown."),
@@ -56,6 +74,7 @@ def analyze_commit(
             repository_url=repository_url,
             commit_sha=commit_sha,
             provider=provider,
+            repository_path=repository_path,
         )
     )
     _print_response(response, output_format)
