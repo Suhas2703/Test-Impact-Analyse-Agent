@@ -11,10 +11,13 @@
 
 ## Phase 2: Production Stores
 
-- Neo4j persistence
-- Qdrant persistence
-- Tree-sitter parsers for Java, JavaScript, TypeScript, and Python
-- GitHub, GitLab, and Bitbucket provider hardening
+- [x] Neo4j persistence (graph snapshots per commit, Cypher impact traversal)
+- [x] Qdrant persistence (test embeddings, content-hashed so unchanged tests are not re-embedded)
+- [x] Tree-sitter parsers for Java, JavaScript and TypeScript; `ast` for Python
+      (symbols with line ranges, API routes)
+- [x] Multi-language import graph: tsconfig `paths`/`baseUrl`, workspace packages,
+      Java same-package references, Robot Framework and Karate files
+- [ ] GitHub, GitLab, and Bitbucket provider hardening (pagination, rate limits)
 
 ## Phase 3: AI Ranking
 
@@ -26,6 +29,7 @@
 
 - GitHub Action
 - More languages: C#, Go, Rust
-- More frameworks: Robot Framework, Karate, Appium, Cucumber, SpecFlow
+- [x] More frameworks: Robot Framework, Karate, Appium, Cucumber (discovery)
+- [ ] SpecFlow; Cucumber step-definition linking
 - Community analyzer plugins
 

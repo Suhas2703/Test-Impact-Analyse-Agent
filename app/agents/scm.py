@@ -9,6 +9,18 @@ from github import Github
 
 from app.models.common import ChangedFile
 
+EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+GIT_STATUS_NAMES = {
+    "A": "added",
+    "C": "copied",
+    "D": "removed",
+    "M": "modified",
+    "R": "renamed",
+    "T": "changed",
+    "U": "unmerged",
+}
+
 
 class ScmProvider:
     def get_commit_changes(
@@ -22,6 +34,7 @@ class ScmProvider:
         self,
         repository_url: str,
         pr_number: int,
+        base_branch: str | None = None,
     ) -> tuple[list[ChangedFile], str]:
         raise NotImplementedError
 
@@ -34,25 +47,19 @@ class LocalGitProvider(ScmProvider):
     ) -> tuple[list[ChangedFile], str]:
         repo = Repo(Path(repository_url).resolve())
         commit = repo.commit(commit_sha)
-        parent = commit.parents[0] if commit.parents else None
-        diff_text = repo.git.diff(parent.hexsha if parent else commit_sha, commit.hexsha)
-        return (
-            _parse_name_status(repo, parent.hexsha if parent else commit.hexsha, commit.hexsha),
-            diff_text,
-        )
+        # A root commit has no parent: diff it against git's well-known empty tree.
+        base = commit.parents[0].hexsha if commit.parents else EMPTY_TREE_SHA
+        diff_text = repo.git.diff(base, commit.hexsha)
+        return _parse_name_status(repo, base, commit.hexsha), diff_text
 
     def get_pr_changes(
         self,
         repository_url: str,
         pr_number: int,
+        base_branch: str | None = None,
     ) -> tuple[list[ChangedFile], str]:
         repo = Repo(Path(repository_url).resolve())
-        base_ref = os.getenv("GITHUB_BASE_REF") or "main"
-        base_branch = f"origin/{base_ref}"
-        try:
-            base = repo.git.merge_base("HEAD", base_branch)
-        except Exception:
-            base = repo.git.rev_parse("HEAD~1")
+        base = _local_merge_base(repo, base_branch)
         diff_text = repo.git.diff(base, "HEAD")
         return _parse_name_status(repo, base, "HEAD"), diff_text
 
@@ -75,6 +82,7 @@ class GitHubProvider(ScmProvider):
                 additions=file.additions,
                 deletions=file.deletions,
                 patch=file.patch or "",
+                previous_path=file.previous_filename,
             )
             for file in commit.files or []
         ]
@@ -85,6 +93,7 @@ class GitHubProvider(ScmProvider):
         self,
         repository_url: str,
         pr_number: int,
+        base_branch: str | None = None,
     ) -> tuple[list[ChangedFile], str]:
         repo = self._repo(repository_url)
         pull = repo.get_pull(pr_number)
@@ -95,6 +104,7 @@ class GitHubProvider(ScmProvider):
                 additions=file.additions,
                 deletions=file.deletions,
                 patch=file.patch or "",
+                previous_path=file.previous_filename,
             )
             for file in pull.get_files()
         ]
@@ -134,6 +144,7 @@ class GitLabProvider(ScmProvider):
         self,
         repository_url: str,
         pr_number: int,
+        base_branch: str | None = None,
     ) -> tuple[list[ChangedFile], str]:
         project = self._project(repository_url)
         merge_request = project.mergerequests.get(pr_number)
@@ -173,6 +184,7 @@ class BitbucketProvider(ScmProvider):
         self,
         repository_url: str,
         pr_number: int,
+        base_branch: str | None = None,
     ) -> tuple[list[ChangedFile], str]:
         workspace, repo_slug = parse_bitbucket_repository(repository_url)
         base = f"https://api.bitbucket.org/2.0/repositories/{workspace}/{repo_slug}"
@@ -212,6 +224,23 @@ class BitbucketProvider(ScmProvider):
                 files.append(_bitbucket_diffstat_to_changed_file(value))
             next_url = payload.get("next") if isinstance(payload.get("next"), str) else None
         return files
+
+
+def _local_merge_base(repo: Repo, base_branch: str | None) -> str:
+    """Merge base of HEAD with the PR's base branch.
+
+    Tries, in order: the requested branch, $GITHUB_BASE_REF (GitHub Actions),
+    then main and master; each as `origin/<name>` then `<name>`. Falls back to
+    HEAD~1 so a shallow or detached checkout still yields the latest commit.
+    """
+    names = [name for name in (base_branch, os.getenv("GITHUB_BASE_REF"), "main", "master") if name]
+    for name in dict.fromkeys(names):
+        for ref in (f"origin/{name}", name):
+            try:
+                return repo.git.merge_base("HEAD", ref)
+            except Exception:  # noqa: BLE001 - ref missing; try the next one
+                continue
+    return repo.git.rev_parse("HEAD~1")
 
 
 def get_scm_provider(provider: str) -> ScmProvider:
@@ -275,7 +304,12 @@ def _gitlab_diff_to_changed_file(diff: dict[str, object]) -> ChangedFile:
         status = "removed"
     elif diff.get("renamed_file"):
         status = "renamed"
-    return ChangedFile(path=new_path, status=status, patch=str(diff.get("diff") or ""))
+    return ChangedFile(
+        path=new_path,
+        status=status,
+        patch=str(diff.get("diff") or ""),
+        previous_path=old_path if old_path and old_path != new_path else None,
+    )
 
 
 def _bitbucket_diffstat_to_changed_file(value: dict[str, object]) -> ChangedFile:
@@ -289,6 +323,7 @@ def _bitbucket_diffstat_to_changed_file(value: dict[str, object]) -> ChangedFile
         status=status,
         additions=lines_added,
         deletions=lines_removed,
+        previous_path=old_path if old_path and old_path != new_path else None,
     )
 
 
@@ -299,27 +334,88 @@ def _bitbucket_path(file_info: object) -> str:
 
 
 def _parse_name_status(repo: Repo, base: str, head: str) -> list[ChangedFile]:
-    output = repo.git.diff("--name-status", "--numstat", base, head)
-    changed: list[ChangedFile] = []
-    for line in output.splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3 and parts[0].isdigit():
-            additions, deletions, path = parts
-            changed.append(
-                ChangedFile(
-                    path=path,
-                    additions=int(additions),
-                    deletions=int(deletions),
-                    status="modified",
-                )
-            )
-        elif len(parts) >= 2 and len(parts[0]) == 1:
-            changed.append(ChangedFile(path=parts[-1], status=parts[0]))
-    deduped: dict[str, ChangedFile] = {}
-    for item in changed:
+    """Build ChangedFile entries from two git calls.
+
+    `--name-status` and `--numstat` cannot be combined (git silently keeps only
+    one format), so status and line counts are read separately and joined on
+    path. `-z` keeps paths with spaces/unicode intact and gives renames as
+    separate old/new fields.
+    """
+    changed: dict[str, ChangedFile] = {}
+    for status, path, previous in _parse_name_status_z(
+        repo.git.diff("--name-status", "-z", "-M", base, head)
+    ):
+        changed[path] = ChangedFile(path=path, status=status, previous_path=previous)
+
+    for additions, deletions, path in _parse_numstat_z(
+        repo.git.diff("--numstat", "-z", "-M", base, head)
+    ):
+        item = changed.setdefault(path, ChangedFile(path=path))
+        item.additions = additions
+        item.deletions = deletions
+
+    for item in changed.values():
         item.patch = _file_patch(repo, base, head, item.path)
-        deduped[item.path] = item
-    return list(deduped.values())
+    return list(changed.values())
+
+
+def _parse_name_status_z(output: str) -> list[tuple[str, str, str | None]]:
+    """Parse `git diff --name-status -z` into (status, path, previous_path)."""
+    fields = output.split("\0")
+    entries: list[tuple[str, str, str | None]] = []
+    index = 0
+    while index < len(fields):
+        code = fields[index]
+        if not code:
+            index += 1
+            continue
+        letter = code[0]
+        status = GIT_STATUS_NAMES.get(letter, "modified")
+        if letter in {"R", "C"}:
+            if index + 2 >= len(fields):
+                break
+            entries.append((status, fields[index + 2], fields[index + 1]))
+            index += 3
+        else:
+            if index + 1 >= len(fields):
+                break
+            entries.append((status, fields[index + 1], None))
+            index += 2
+    return entries
+
+
+def _parse_numstat_z(output: str) -> list[tuple[int, int, str]]:
+    r"""Parse `git diff --numstat -z` into (additions, deletions, path).
+
+    Normal entries are `added\tdeleted\tpath\0`. Renames/copies are
+    `added\tdeleted\t\0old\0new\0`. Binary files report `-` for counts.
+    """
+    fields = output.split("\0")
+    entries: list[tuple[int, int, str]] = []
+    index = 0
+    while index < len(fields):
+        record = fields[index]
+        if not record:
+            index += 1
+            continue
+        parts = record.split("\t", 2)
+        if len(parts) != 3:
+            index += 1
+            continue
+        added, deleted, path = parts
+        if path:
+            index += 1
+        else:
+            if index + 2 >= len(fields):
+                break
+            path = fields[index + 2]
+            index += 3
+        entries.append((_count(added), _count(deleted), path))
+    return entries
+
+
+def _count(value: str) -> int:
+    return int(value) if value.isdigit() else 0
 
 
 def _file_patch(repo: Repo, base: str, head: str, path: str) -> str:

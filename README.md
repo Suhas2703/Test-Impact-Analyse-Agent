@@ -74,8 +74,8 @@ jobs:
 ### 2. Local CLI Usage
 
 ```bash
-# Analyze a PR
-impact-agent analyze-pr --repository-url https://github.com/org/repo --pr-number 42
+# Analyze a PR from a local checkout (diff against the base branch)
+impact-agent analyze-pr --repository-url . --pr-number 42 --base-branch main
 
 # Analyze a commit
 impact-agent analyze-commit --repository-url . --commit-sha HEAD
@@ -85,6 +85,13 @@ impact-agent scan --repository-path .
 
 # Detect coverage gaps
 impact-agent coverage-gap --repository-path . --changed-file src/api.py
+```
+
+Remote providers (`github`, `gitlab`, `bitbucket`) fetch the diff from the API, but tests are
+discovered from a local checkout, so pass `--repository-path` (or `repository_path` in the API):
+
+```powershell
+impact-agent analyze-pr --provider github --repository-url https://github.com/acme/app --pr-number 42 --repository-path .
 ```
 
 ### 3. Local Development
@@ -115,9 +122,20 @@ Services:
 🔄 C#, Go, Rust coming soon
 
 ### Test Frameworks
-✅ pytest | ✅ Jest | ✅ Cypress | ✅ Playwright  
+✅ pytest | ✅ Jest | ✅ Vitest | ✅ Mocha | ✅ Cypress | ✅ Playwright  
 ✅ JUnit | ✅ TestNG | ✅ Selenium  
-🔄 Robot Framework, Karate, Appium coming soon
+✅ Robot Framework | ✅ Karate | ✅ Cucumber | ✅ Appium
+
+| Framework | Discovered from | Notes |
+| --- | --- | --- |
+| pytest / unittest | `test*` functions and methods in test folders | per-test references from the function body |
+| JUnit / TestNG | `@Test`, `@ParameterizedTest`, ... in `src/test/java`, `*Test.java` | same-package classes linked without imports |
+| Jest / Vitest / Mocha | `describe` / `it` / `test` in test folders, `__tests__`, `*.test.*`, `*.spec.*` | |
+| Playwright / Cypress / Selenium | same as above | |
+| Robot Framework | `*** Test Cases ***` / `*** Tasks ***` in `.robot` files | keywords are expanded through user keywords; `Library`, `Resource` and `Variables` become graph edges |
+| Karate | `Scenario:` in `.feature` files using Karate steps | `path` / `url` give API paths; `read('classpath:...')` and `Java.type(...)` become graph edges |
+| Cucumber | `Scenario:` in other `.feature` files | |
+| Appium | any of the above that uses Appium | reported as `appium` |
 
 ### What It Recommends
 
@@ -128,6 +146,68 @@ Services:
 | **Confidence Score** | How confident the recommendation is (0-100%) |
 | **Regression Risk** | low / medium / high based on impact scope |
 | **Coverage Gaps** | Untested code changes that need test coverage |
+
+## How Tests Are Matched
+
+Each test is scored against each changed file. Points per changed file are summed and capped
+at 100. A test is **direct** at 70 or more and **indirect** at 35 or more:
+
+| Signal | Points | Meaning |
+| --- | --- | --- |
+| `changed_test` | 100 | the test file itself changed |
+| `import_graph` | 90 / 75 / 60 / 45 | the test reaches the changed file through 1-4 imports |
+| `phrase` | 70 | a multi-word test name (e.g. "Login as Admin") appears in the changed lines |
+| `api_route` | 60 | the test calls an API route whose handler changed (Spring, JAX-RS, Express, FastAPI, Flask) |
+| `conftest` | 60 | a pytest `conftest.py` above the test changed |
+| `symbol` | 40-60 | the test uses or is named after a function/class that the diff touched |
+| `file_name` | 40 | the test is named after the changed file |
+| `semantic` | 0-40 | vector similarity (only when a vector store is configured) |
+| `keywords` | 0-30 | distinctive words shared with the changed lines |
+
+Matching is designed to avoid false positives:
+
+- Only symbols inside the changed diff sections count. A one-line edit doesn't pull in every
+  function in the file.
+- Names are compared as whole words or whole identifiers, never as substrings.
+- Generic names (`index`, `utils`, `get`, `run`, ...) are ignored.
+- Keywords alone can never reach a recommendation.
+
+The import graph understands:
+
+- Python: absolute and relative imports, `src/` layouts.
+- JS/TS: relative imports, `tsconfig`/`jsconfig` `baseUrl` + `paths` (with `extends`), and
+  workspace packages (`package.json` `name`).
+- Java: imports plus same-package references.
+- Robot Framework and Karate files.
+
+Each recommendation carries its evidence, e.g. the import chain
+`tests/test_checkout.py -> app/orders.py -> app/money.py`.
+
+A changed product file with no test scoring at least 35 is reported as a coverage gap. Deleted
+files are never reported as gaps. Changes to tests, page objects or fixtures select the tests
+that use them.
+
+Current limits:
+
+- A deleted file has no graph edges, so only name matching applies to it.
+- Cucumber step definitions aren't linked to step text yet.
+- Dynamic imports built from variables can't be resolved.
+
+## Persistence and Semantic Search (optional)
+
+Everything works with no external services. To persist graphs and add semantic matching, set
+these in `.env` (see `.env.example`):
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| `GRAPH_STORE` | `memory` (default), `neo4j`, `none` | Saves the import graph per repository and commit. A clean checkout at the same commit reuses it; a dirty tree is always rebuilt. |
+| `VECTOR_STORE` | `none` (default), `memory`, `qdrant` | Embeds every test once, re-embedding only when its content changes, and adds `semantic` evidence. |
+| `EMBEDDING_PROVIDER` | `hash` (default, offline), `fastembed`, `openai` | `openai` works with any OpenAI-compatible `/embeddings` endpoint, including Ollama (`EMBEDDING_BASE_URL=http://localhost:11434/v1`). |
+| `VECTOR_MIN_SIMILARITY`, `VECTOR_MAX_POINTS` | `0.5`, `40` | Similarity below the floor adds nothing; at 1.0 it adds the maximum. |
+
+If Neo4j or Qdrant is unreachable, analysis logs a warning and carries on without it.
+`impact-agent rebuild-graph` refreshes the stored graph. `impact-agent scan` refreshes the
+vector index.
 
 ## Architecture
 
@@ -166,10 +246,10 @@ POST /coverage-gap              # Detect untested changes
 - Test discovery & mapping
 - Basic impact analysis
 
-### Phase 2 🔄 (In Progress)
-- Neo4j persistence layer
-- Qdrant vector store integration
-- Multi-language support hardening
+### Phase 2 ✅
+- Neo4j persistence layer (graph snapshots per commit)
+- Qdrant vector store integration (semantic test matching)
+- Multi-language support hardening (Tree-sitter, tsconfig paths, workspaces, Robot, Karate)
 
 ### Phase 3 🎯 (Planned)
 - LLM-powered ranking (OpenAI, Anthropic, Gemini, Ollama)
@@ -194,7 +274,7 @@ This project is **100% open-source** and actively seeking contributors!
 
 **Code:**
 - Add language/framework support (see `app/agents/code_analysis`, `app/agents/test_discovery`)
-- Implement persistence layers (Neo4j, Qdrant)
+- Harden the persistence layers (Neo4j, Qdrant) for large repositories
 - Build LLM integrations (see `app/providers/llm`)
 - Help design multi-repo federation
 
