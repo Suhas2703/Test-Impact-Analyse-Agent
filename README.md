@@ -211,21 +211,66 @@ vector index.
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    PR["Pull Request / Commit<br/>GitHub · GitLab · Bitbucket · local git"]
+    CI["GitHub Actions<br/>impact-analysis.yml"]
+
+    subgraph Entry["Entry tier"]
+        CLI["impact-agent CLI"]
+        API["FastAPI service<br/>/analyze · /scan · /graph · /coverage-gap"]
+    end
+
+    SVC["ImpactService"]
+
+    subgraph SCM["SCM tier"]
+        SCMP["SCM provider<br/>local · github · gitlab · bitbucket"]
+    end
+
+    subgraph Indexing["Indexing tier"]
+        TD["Test Discovery<br/>pytest · JUnit · Jest · Robot · Karate · ..."]
+        RI["Repository Index<br/>import graph builder"]
+        SI["Semantic Test Index<br/>embeddings"]
+    end
+
+    subgraph Analysis["Analysis tier"]
+        CA["Code Analysis<br/>Tree-sitter: symbols, routes"]
+        IA["Impact Analysis Agent<br/>scoring + matching"]
+        LLM["LLM Ranker<br/>(planned)"]
+    end
+
+    subgraph Stores["Storage tier (optional)"]
+        NEO[("Neo4j<br/>graph snapshots")]
+        QD[("Qdrant<br/>test vectors")]
+    end
+
+    subgraph Output["Output"]
+        REP["Markdown / JSON report<br/>direct · indirect · risk · coverage gaps"]
+    end
+
+    PR --> CI --> CLI
+    PR -.-> API
+    CLI --> SVC
+    API --> SVC
+    SVC --> SCMP
+    SCMP -->|changed files + diff| IA
+    SVC --> IA
+    IA --> TD
+    IA --> RI
+    IA --> CA
+    IA --> SI
+    RI <-->|load / save per commit| NEO
+    SI <-->|upsert / similarity| QD
+    IA -.-> LLM
+    IA --> REP
+    REP -->|PR comment| PR
 ```
-Pull Request
-    ↓
-SCM Agent (extract changed files)
-    ↓
-Code Analysis Agent (Tree-sitter parsing)
-    ↓
-Impact Mapper (changed symbols → affected tests)
-    ↓
-[Neo4j Graph] + [Qdrant Vectors] + [LLM Ranker]
-    ↓
-Explainable Recommendations
-    ↓
-Auto-comment on PR
-```
+
+**Flow:** the SCM provider returns the changed files and diff. Test discovery finds every test in
+the checkout. The repository index builds the import graph, or reuses a stored one from Neo4j.
+Code analysis extracts the symbols and routes inside the changed lines. The impact agent scores each
+test against each change, optionally adding semantic similarity from Qdrant, and produces the report
+that is posted back to the PR. Dashed lines are optional or planned paths.
 
 ## API Endpoints
 
